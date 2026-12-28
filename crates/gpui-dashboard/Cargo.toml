@@ -1,0 +1,15 @@
+[package]
+name = "gpui-dashboard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+board-style = { path = "../board-style" }
+toolbox-client = { path = "../toolbox-client" }
+gpui = "0.3"
+gpui_platform = "0.3"
+serde_json.workspace = true
+ureq.workspace = true
+unicode-segmentation = "1"
+image = { version = "0.25.10", default-features = false, features = ["webp"] }

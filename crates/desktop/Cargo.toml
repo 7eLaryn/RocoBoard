@@ -1,0 +1,25 @@
+[package]
+name = "roco-board"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "RocoBoard"
+path = "src/main.rs"
+
+[dependencies]
+battle-server = { path = "../server" }
+gpui-dashboard = { path = "../gpui-dashboard" }
+gpui-overlay = { path = "../gpui-overlay" }
+serde_json.workspace = true
+ureq.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

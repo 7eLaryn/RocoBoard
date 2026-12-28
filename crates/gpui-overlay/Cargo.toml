@@ -1,0 +1,12 @@
+[package]
+name = "gpui-overlay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+board-style = { path = "../board-style" }
+gpui = "0.3"
+gpui_platform = "0.3"
+serde_json.workspace = true
+ureq.workspace = true

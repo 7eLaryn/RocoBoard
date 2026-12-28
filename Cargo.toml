@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/board-style", "crates/toolbox-client", "crates/core", "crates/store", "crates/server", "crates/gpui-dashboard", "crates/gpui-overlay", "crates/desktop"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+ureq = { version = "2.12", default-features = false, features = ["json"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+tiny_http = "0.12"

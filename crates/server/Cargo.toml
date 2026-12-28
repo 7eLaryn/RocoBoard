@@ -1,0 +1,16 @@
+[package]
+name = "battle-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+tiny_http.workspace = true
+ureq.workspace = true
+getrandom = "0.3"
+toolbox-client = { path = "../toolbox-client" }
+battle-core = { path = "../core" }
+store = { path = "../store" }

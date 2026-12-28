@@ -1,0 +1,24 @@
+{
+  "version": "3.1.4",
+  "localChecks": {
+    "searchableNames": 538,
+    "evolutionFamilies": 188
+  },
+  "counts": {
+    "entries": 497,
+    "forms": 685,
+    "uniqueForms": 685,
+    "natures": 31,
+    "medals": 67,
+    "types": 18,
+    "bloods": 24
+  },
+  "sha256": {
+    "entries": "d8f86388bdb1c47e4c9941cdf228161bac060bb9e165c6c5d6208cf5c7317c38",
+    "forms": "98aed321d433859076b34f38d63cd8414d1c2af12330f5b1751774c9d0f30350",
+    "natures": "0479f987287eb51e9f7031d9d2e006c8b70eb4ec8c0f5d4e46590205839a5b29",
+    "medals": "407c516cceeb68dbd7ff8b967ed4347419e5b15361df3dd318a86c6f309dcf19",
+    "types": "04115c9ad0baf531e35daac580bbba39d62c47be970573d1213a896cf219006c",
+    "bloods": "40e7003b0cf39e60af49d7a6ff1bd1084a978db58fa5571bf2b6603bac3cfa4f"
+  }
+}
