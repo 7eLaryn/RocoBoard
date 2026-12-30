@@ -8,6 +8,9 @@ fn d_true() -> bool {
 fn d_hide() -> f64 {
     15.0
 }
+fn d_overlay_minimal_mode() -> String {
+    "off".into()
+}
 fn d_previous_gap() -> f64 {
     10.0
 }
@@ -39,6 +42,10 @@ pub struct RuntimeSettings {
     pub overlay_enabled: bool,
     pub reduce_motion: bool,
     pub overlay_auto_hide_secs: f64,
+    /// Display mode: `"off"` standard cards/list, `"line"` a one-row summary
+    /// for both battles and wild captures. The removed legacy `"orb"` value is
+    /// migrated to `"line"` so an existing minimal-overlay preference is kept.
+    pub overlay_minimal_mode: String,
     pub capture_outside_enabled: bool,
     pub capture_entry_secs: f64,
     pub capture_row_secs: f64,
@@ -58,6 +65,7 @@ impl Default for RuntimeSettings {
             overlay_enabled: d_true(),
             reduce_motion: false,
             overlay_auto_hide_secs: d_hide(),
+            overlay_minimal_mode: d_overlay_minimal_mode(),
             capture_outside_enabled: true,
             capture_entry_secs: d_entry(),
             capture_row_secs: d_row(),
@@ -89,6 +97,12 @@ impl RuntimeSettings {
         self.history_max_records = self.history_max_records.clamp(10, 100_000);
         if !matches!(self.history_size_unit.as_str(), "B" | "KB" | "MB") {
             self.history_size_unit = "MB".into();
+        }
+        if self.overlay_minimal_mode == "orb" {
+            self.overlay_minimal_mode = "line".into();
+        }
+        if !matches!(self.overlay_minimal_mode.as_str(), "off" | "line") {
+            self.overlay_minimal_mode = d_overlay_minimal_mode();
         }
         self
     }
@@ -139,6 +153,9 @@ impl RuntimeSettings {
         };
         if let Some(x) = f("overlay_auto_hide_secs") {
             self.overlay_auto_hide_secs = x;
+        }
+        if let Some(x) = o.get("overlay_minimal_mode").and_then(Value::as_str) {
+            self.overlay_minimal_mode = x.to_ascii_lowercase();
         }
         if let Some(x) = f("capture_entry_secs") {
             self.capture_entry_secs = x;
@@ -204,6 +221,7 @@ mod tests {
             "default follows user's current runtime value"
         );
         assert_eq!(d.overlay_auto_hide_secs, 15.0);
+        assert_eq!(d.overlay_minimal_mode, "off");
         assert_eq!(d.capture_entry_secs, 3.0);
         assert_eq!(d.capture_row_secs, 8.0);
         assert_eq!(d.capture_exit_secs, 8.0);
@@ -228,5 +246,26 @@ mod tests {
         assert!(!old.reduce_motion);
         assert!(RuntimeSettings::from_value(&json!({"reduce_motion":true})).reduce_motion);
         assert_eq!(old.history_max_records, 2000);
+        // Legacy files omit the field; valid modes survive cleaning, typo/garbage is off.
+        assert_eq!(old.overlay_minimal_mode, "off");
+        let mut m = RuntimeSettings::default();
+        m.apply_json(&json!({"overlay_minimal_mode":" Orb "}));
+        assert_eq!(m.overlay_minimal_mode, "off");
+        m.apply_json(&json!({"overlay_minimal_mode":"LINE"}));
+        assert_eq!(m.overlay_minimal_mode, "line");
+        // The retired orb feature migrates to the remaining one-line minimal mode.
+        m.apply_json(&json!({"overlay_minimal_mode":"orb"}));
+        assert_eq!(m.overlay_minimal_mode, "line");
+        assert_eq!(
+            RuntimeSettings::from_value(&json!({"overlay_minimal_mode":"ORB"}))
+                .overlay_minimal_mode,
+            "line"
+        );
+        m.apply_json(&json!({"overlay_minimal_mode":"off"}));
+        assert_eq!(m.overlay_minimal_mode, "off");
+        m.apply_json(&json!({"overlay_minimal_mode":123}));
+        assert_eq!(m.overlay_minimal_mode, "off");
+        let json = serde_json::to_value(&m).unwrap();
+        assert_eq!(json["overlay_minimal_mode"], "off");
     }
 }

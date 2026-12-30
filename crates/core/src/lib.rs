@@ -243,6 +243,81 @@ impl Default for State {
     }
 }
 
+/// Override display names from the toolbox Pokédex (`api_handbook.json`).
+///
+/// The snapshot is the most authoritative public species/form list available to
+/// the board. `petbase.json` remains the offline fallback for ids it lacks.
+/// Looks first in the native resource tables directory, then in the newest
+/// extracted `v*_api` snapshot beside the legacy config tables.
+pub fn apply_handbook_names(cfg_dir: &Path, names: &mut HashMap<String, String>) -> usize {
+    let mut candidates = vec![cfg_dir.join("api_handbook.json")];
+    if let Some(extract) = cfg_dir.ancestors().nth(2) {
+        let mut snapshots: Vec<(u32, std::path::PathBuf)> = std::fs::read_dir(extract)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let file = entry.file_name().to_string_lossy().to_string();
+                let version = file
+                    .strip_prefix('v')?
+                    .strip_suffix("_api")?
+                    .parse::<u32>()
+                    .ok()?;
+                let path = entry.path().join("api_handbook.json");
+                path.is_file().then_some((version, path))
+            })
+            .collect();
+        snapshots.sort_by_key(|(version, _)| std::cmp::Reverse(*version));
+        candidates.extend(snapshots.into_iter().map(|(_, path)| path));
+    }
+    for path in candidates {
+        let Ok(txt) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&txt) else {
+            continue;
+        };
+        let Some(entries) = value.get("handbook").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut applied = 0usize;
+        for entry in entries {
+            let entry_name = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if let Some(forms) = entry.get("forms").and_then(Value::as_array) {
+                for form in forms {
+                    let id = form
+                        .get("petbaseId")
+                        .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()));
+                    let name = form
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if let (Some(id), false) = (id, name.is_empty()) {
+                        names.insert(id.to_string(), name.to_string());
+                        applied += 1;
+                    }
+                }
+            } else if let Some(ids) = entry.get("petbaseIds").and_then(Value::as_array) {
+                for id in ids.iter().filter_map(Value::as_i64) {
+                    if !entry_name.is_empty() {
+                        names.insert(id.to_string(), entry_name.to_string());
+                        applied += 1;
+                    }
+                }
+            }
+        }
+        if applied > 0 {
+            return applied;
+        }
+    }
+    0
+}
+
 impl State {
     pub fn new() -> Self {
         Self::default()
@@ -259,6 +334,7 @@ impl State {
                 }
             }
         }
+        apply_handbook_names(cfg_dir, &mut self.pet_names);
         let nv = std::fs::read_to_string(cfg_dir.join("nature.json")).map_err(|e| e.to_string())?;
         let nv: Value = serde_json::from_str(&nv).map_err(|e| e.to_string())?;
         if let Some(o) = nv.as_object() {
@@ -495,9 +571,20 @@ impl State {
     }
 
     fn pve_raw(&self, pet: &Value, ev: &Value) -> Value {
-        let species = get_str(pet, "species")
-            .or_else(|| get_str(pet, "petName"))
-            .or_else(|| get_str(pet, "name"));
+        let base = pet
+            .get("baseConfId")
+            .or_else(|| pet.get("base_conf_id"))
+            .or_else(|| pet.get("form"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        // The wire `species`/`name` can be a nickname or a stale localized label.
+        // The form id is authoritative for the current species name.
+        let species = base
+            .as_i64()
+            .and_then(|id| self.pet_names.get(&id.to_string()).cloned())
+            .or_else(|| get_str(pet, "species").map(str::to_owned))
+            .or_else(|| get_str(pet, "petName").map(str::to_owned))
+            .or_else(|| get_str(pet, "name").map(str::to_owned));
         let vk = pet
             .get("weightKnown")
             .or_else(|| ev.get("weightKnown"))
@@ -508,12 +595,6 @@ impl State {
             .or_else(|| ev.get("voiceKnown"))
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let base = pet
-            .get("baseConfId")
-            .or_else(|| pet.get("base_conf_id"))
-            .or_else(|| pet.get("form"))
-            .cloned()
-            .unwrap_or(Value::Null);
         let conf = pet
             .get("confId")
             .or_else(|| pet.get("conf_id"))
@@ -669,8 +750,14 @@ impl State {
         } else {
             body.get("voice")
         };
+        let form = body.get("form");
+        let species = form
+            .and_then(v_i64)
+            .and_then(|id| self.pet_names.get(&id.to_string()).cloned())
+            .or_else(|| get_str(body, "petName").map(str::to_owned))
+            .or_else(|| get_str(body, "species").map(str::to_owned));
         json!({
-            "gid": null, "conf_id": null, "base_conf_id": body.get("form"), "name": body.get("petName"),
+            "gid": null, "conf_id": null, "base_conf_id": form, "name": species,
             "level": ev.get("level").or_else(|| body.get("level")), "nature": body.get("nature"), "gender": body.get("gender"),
             "height": body.get("height"), "weight": body.get("weight"), "voice": voice,
             "nature_name": body.get("natureName"), "height_pct":body.get("heightPct"),"weight_pct":body.get("weightPct"),
@@ -678,7 +765,7 @@ impl State {
         })
     }
     fn dice_shield_break(&self, body: &Value, raw: &Value) -> Value {
-        let mut sb = json!({"base_conf_id": body.get("form"), "name": body.get("petName"), "height": body.get("height"), "weight": body.get("weight"), "voice": raw.get("voice")});
+        let mut sb = json!({"base_conf_id": body.get("form"), "name": raw.get("name"), "height": body.get("height"), "weight": body.get("weight"), "voice": raw.get("voice")});
         apply_mutation_flags(&mut sb, get_i64(body, "mutation"), get_i64(body, "blood"));
         if truthy(body.get("shiny")) {
             sb["shiny"] = json!(true);
@@ -703,7 +790,7 @@ impl State {
             "id": rid, "ts": ts_hms(now), "plain_len": 0, "is_long": true, "rev": 1, "revealed": true,
             "started_at": now, "ended_at": null, "settled": false, "dice_at_ms": get_i64(ev,"atMs").unwrap_or((now * 1000.0).round() as i64),
             "enemy_gid": null, "enemy_conf_id": null, "self_gids": [], "units": [unit],
-            "shield_break": self.dice_shield_break(body,&raw), "species_hint": body.get("petName"),
+            "shield_break": self.dice_shield_break(body,&raw), "species_hint": raw.get("name"),
             "battle_kind": "dice", "in_battle": true, "event_kind": "dice_enter", "pet_state": "fighting",
             "dice": {"actor": ev.get("actor"), "level": ev.get("level").or_else(|| body.get("level")),
                      "drop": body.get("drop"), "form": body.get("form"), "guess": body.get("guess").cloned().unwrap_or_else(|| json!([])),
@@ -772,7 +859,7 @@ impl State {
         if let Some(mut rec) = rec {
             rec["units"][0]["raw"] = raw;
             rec["shield_break"] = self.dice_shield_break(&body, &rec["units"][0]["raw"]);
-            rec["species_hint"] = body.get("petName").cloned().unwrap_or(Value::Null);
+            rec["species_hint"] = rec["units"][0]["raw"]["name"].clone();
             rec["is_long"] = json!(true);
             rec["battle_kind"] = json!("dice");
             rec["dice_at_ms"] = json!(at_ms);
@@ -970,13 +1057,12 @@ impl State {
     /// The actual pet_acquired payload often carries a nickname and
     /// base_conf_id without a species field.
     fn captured_species<'a>(&'a self, pet: &'a Value) -> Option<&'a str> {
-        get_str(pet, "species")
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                get_i64(pet, "base_conf_id")
-                    .or_else(|| get_i64(pet, "baseConfId"))
-                    .and_then(|id| self.pet_names.get(&id.to_string()).map(String::as_str))
-            })
+        get_i64(pet, "base_conf_id")
+            .or_else(|| get_i64(pet, "baseConfId"))
+            .or_else(|| get_i64(pet, "form"))
+            .and_then(|id| self.pet_names.get(&id.to_string()).map(String::as_str))
+            .or_else(|| get_str(pet, "species").filter(|s| !s.trim().is_empty()))
+            .or_else(|| get_str(pet, "petName").filter(|s| !s.trim().is_empty()))
             .or_else(|| get_str(pet, "name").filter(|s| !s.trim().is_empty()))
     }
 
@@ -1362,4 +1448,69 @@ pub fn battle_field<'a>(b: &'a Value, keys: &[&str]) -> Option<&'a Value> {
 }
 pub fn first_raw(b: &Value) -> Option<&Value> {
     b.get("units")?.as_array()?.first()?.get("raw")
+}
+
+#[cfg(test)]
+mod species_name_tests {
+    use super::*;
+
+    #[test]
+    fn handbook_forms_override_petbase_and_legacy_names() {
+        let root = std::env::temp_dir().join(format!("roco-handbook-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let tables = root.join("config/tables");
+        let api = root.join("v315_api");
+        std::fs::create_dir_all(&tables).unwrap();
+        std::fs::create_dir_all(&api).unwrap();
+        std::fs::write(
+            api.join("api_handbook.json"),
+            r#"{"handbook":[{"name":"乐乐鲨","forms":[{"petbaseId":3805,"name":"乐乐鲨·新名"},{"petbaseId":123456,"name":"新精灵"}]},{"name":"圣光迪莫","petbaseIds":[5025]}]}"#,
+        )
+        .unwrap();
+        let mut names = HashMap::from([("3805".to_string(), "旧表名".to_string())]);
+        assert_eq!(apply_handbook_names(&tables, &mut names), 3);
+        assert_eq!(names["3805"], "乐乐鲨·新名");
+        assert_eq!(names["123456"], "新精灵");
+        assert_eq!(names["5025"], "圣光迪莫");
+        // petbase fallback is retained for ids absent from the handbook.
+        assert_eq!(names.get("999"), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn base_id_overrides_nicknames_or_stale_wire_names_everywhere() {
+        let mut s = State::new();
+        s.pet_names.insert("3805".into(), "乐乐鲨".into());
+        s.pet_names.insert("5025".into(), "圣光迪莫".into());
+        let caught = json!({"species": "玩家昵称", "name": "玩家昵称", "base_conf_id": 3805});
+        assert_eq!(s.captured_species(&caught), Some("乐乐鲨"));
+        // High-form pets whose wire name may lag behind the current text still use the table.
+        let evolved = json!({"petName": "旧译名", "form": 5025});
+        assert_eq!(s.captured_species(&evolved), Some("圣光迪莫"));
+        let raw = s.pve_raw(
+            &json!({"species": "玩家昵称", "baseConfId": 3805, "level": 10}),
+            &json!({}),
+        );
+        assert_eq!(raw["name"], "乐乐鲨");
+        let raw = s.dice_raw(
+            &json!({"petName": "玩家昵称", "form": 3805, "level": 10}),
+            &json!({}),
+        );
+        assert_eq!(raw["name"], "乐乐鲨");
+        let rec = s.dice_record(
+            "v3-dice-test",
+            1.0,
+            raw,
+            &json!({"petName": "玩家昵称", "form": 3805}),
+            &json!({}),
+        );
+        assert_eq!(rec["species_hint"], "乐乐鲨");
+        assert_eq!(rec["shield_break"]["name"], "乐乐鲨");
+        // Unknown forms (e.g. the mimic shell) still fall back to the wire name.
+        let raw = s.pve_raw(
+            &json!({"species": "龙棋士", "baseConfId": 9006, "level": 10}),
+            &json!({}),
+        );
+        assert_eq!(raw["name"], "龙棋士");
+    }
 }

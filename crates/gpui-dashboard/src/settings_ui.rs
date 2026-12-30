@@ -461,6 +461,11 @@ impl Dashboard {
         let s = self.data.settings.clone();
         let num = |k: &str, default: f64| s.get(k).and_then(Value::as_f64).unwrap_or(default);
         let enabled = self.data.overlay_enabled;
+        let minimal_mode = s
+            .get("overlay_minimal_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("off")
+            .to_string();
         let capture_on = s
             .get("capture_outside_enabled")
             .and_then(Value::as_bool)
@@ -601,6 +606,24 @@ impl Dashboard {
             },
             cx,
         )];
+        let minimal_opts = vec![
+            option(
+                "标准卡片".into(),
+                3710,
+                minimal_mode == "off",
+                |d, cx| d.apply_settings(serde_json::json!({"overlay_minimal_mode":"off"}), cx),
+                cx,
+            )
+            .into_any_element(),
+            option(
+                "一行摘要".into(),
+                3711,
+                minimal_mode == "line",
+                |d, cx| d.apply_settings(serde_json::json!({"overlay_minimal_mode":"line"}), cx),
+                cx,
+            )
+            .into_any_element(),
+        ];
         let capture_opts = vec![controls::toggle(
             "wild-setting",
             "",
@@ -733,10 +756,11 @@ impl Dashboard {
                     ))
                     .child(section(
                         "悬浮窗",
-                        "两场间隔超出设定时间时，隐藏上场捕捉",
+                        "一行摘要同时支持战斗与战外捕捉；连捕合并显示最新一条",
                         0x78b9ff,
                         vec![
                             row("显示悬浮窗", overlay_opts).into_any_element(),
+                            row("显示模式", minimal_opts).into_any_element(),
                             row(
                                 "自动隐藏",
                                 self.num_controls(

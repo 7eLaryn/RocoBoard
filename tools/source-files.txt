@@ -20,6 +20,7 @@ docs/images/dashboard-filters.png
 docs/images/dashboard-settings.png
 docs/images/dashboard-watch-lock.png
 docs/images/overlay-compact-list.png
+docs/images/overlay-minimal-line.png
 docs/images/overlay-normal.png
 docs/images/overlay-previous-capture.png
 tools/source-files.txt
@@ -66,6 +67,7 @@ crates/gpui-overlay/src/compact.rs
 crates/gpui-overlay/src/fx.rs
 crates/gpui-overlay/src/lib.rs
 crates/gpui-overlay/src/main.rs
+crates/gpui-overlay/src/minimal.rs
 crates/gpui-overlay/src/motion.rs
 crates/gpui-overlay/src/win.rs
 crates/server/Cargo.toml

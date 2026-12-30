@@ -1,32 +1,58 @@
 //! Primary-screen overlay position. Drafts live outside the server settings
 //! queue so a background poll never overwrites an edit or resets a drag.
 use super::*;
-use board_style::placement::{self, Geometry, Position};
+use board_style::placement::{
+    self, Geometry, Layout, Position, MAX_OPACITY, MAX_ZOOM, MIN_OPACITY, MIN_ZOOM,
+};
 use gpui::{canvas, AnyElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
 use settings_ui::option;
 use std::{cell::Cell, rc::Rc};
 
-pub(super) const KEYS: [&str; 2] = ["overlay_offset_x", "overlay_y"];
+const AXIS_WIDTH: f32 = 250.;
+const AXIS_LABEL_WIDTH: f32 = 72.;
+
+pub(super) const KEYS: [&str; 4] = [
+    "overlay_offset_x",
+    "overlay_y",
+    "overlay_zoom_percent",
+    "overlay_opacity_percent",
+];
+const MIN_ZOOM_PERCENT: i32 = (MIN_ZOOM * 100.0) as i32;
+const MAX_ZOOM_PERCENT: i32 = (MAX_ZOOM * 100.0) as i32;
+const MIN_OPACITY_PERCENT: i32 = (MIN_OPACITY * 100.0) as i32;
+const MAX_OPACITY_PERCENT: i32 = (MAX_OPACITY * 100.0) as i32;
 
 pub(super) struct Editor {
     screen: Geometry,
     saved: Option<Position>,
+    zoom: f32,
+    opacity: f32,
     drag: Option<Drag>,
     error: Option<String>,
 }
 
 impl Editor {
     fn load() -> Self {
-        let (saved, screen, error) = match placement::load() {
-            Ok((pos, screen)) => (Some(pos), screen, None),
+        let (saved, zoom, opacity, screen, error) = match placement::load_layout() {
+            Ok((layout, screen)) => (
+                Some(layout.position),
+                layout.zoom,
+                layout.opacity,
+                screen,
+                None,
+            ),
             Err(err) => (
                 None,
+                Layout::default().zoom,
+                Layout::default().opacity,
                 Geometry::default(),
-                Some(format!("无法读取悬浮窗位置 · {err}")),
+                Some(format!("无法读取悬浮窗外观 · {err}")),
             ),
         };
         Self {
             saved,
+            zoom,
+            opacity,
             screen,
             error,
             drag: None,
@@ -39,7 +65,13 @@ impl Editor {
     ) -> Self {
         let editor = Self::load();
         let initial = editor.saved.unwrap_or_default();
-        for (key, n) in KEYS.into_iter().zip([initial.offset_x, initial.y]) {
+        let numbers = [
+            initial.offset_x,
+            initial.y,
+            (editor.zoom * 100.0).round() as i32,
+            (editor.opacity * 100.0).round() as i32,
+        ];
+        for (key, n) in KEYS.into_iter().zip(numbers) {
             let input = cx.new(|cx| WatchInput::with_text("", &n.to_string(), cx));
             let owner = cx.weak_entity();
             input.update(cx, |i, _| i.set_submit_target(owner, key));
@@ -104,7 +136,7 @@ fn parse_px(raw: &str) -> Option<i32> {
 impl Dashboard {
     pub(super) fn reload_position(&mut self, cx: &mut Context<Self>) {
         self.position = Editor::load();
-        self.set_position_inputs(self.position.saved.unwrap_or_default(), cx);
+        self.set_layout_inputs(self.position.saved.unwrap_or_default(), cx);
     }
 
     fn position_draft(&self, cx: &App) -> Option<Position> {
@@ -115,8 +147,21 @@ impl Dashboard {
         })
     }
 
-    fn set_position_inputs(&self, p: Position, cx: &mut Context<Self>) {
-        for (key, n) in KEYS.into_iter().zip([p.offset_x, p.y]) {
+    fn appearance_draft(&self, cx: &App) -> Option<(i32, i32)> {
+        let number = |key: &str| parse_px(&self.num_inputs.get(key)?.read(cx).text());
+        let zoom = number(KEYS[2])?.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
+        let opacity = number(KEYS[3])?.clamp(MIN_OPACITY_PERCENT, MAX_OPACITY_PERCENT);
+        Some((zoom, opacity))
+    }
+
+    fn set_layout_inputs(&self, p: Position, cx: &mut Context<Self>) {
+        let numbers = [
+            p.offset_x,
+            p.y,
+            (self.position.zoom * 100.0).round() as i32,
+            (self.position.opacity * 100.0).round() as i32,
+        ];
+        for (key, n) in KEYS.into_iter().zip(numbers) {
             let input = &self.num_inputs[key];
             let text = n.to_string();
             if input.read(cx).text() != text {
@@ -126,31 +171,56 @@ impl Dashboard {
         cx.notify();
     }
 
+    fn set_position_inputs(&self, p: Position, cx: &mut Context<Self>) {
+        self.set_layout_inputs(p, cx);
+    }
+
     fn save_position(&mut self, target: Position, cx: &mut Context<Self>) {
-        let pos = self.position.screen.clamp(target);
-        if self.position.saved == Some(pos) {
-            self.position.error = None;
-            self.set_position_inputs(pos, cx);
-            return;
-        }
-        match placement::save(pos) {
+        let zoom_percent = (self.position.zoom * 100.0).round() as i32;
+        let opacity_percent = (self.position.opacity * 100.0).round() as i32;
+        self.save_layout_values(target, zoom_percent, opacity_percent, cx);
+    }
+
+    fn save_layout_values(
+        &mut self,
+        target: Position,
+        zoom_percent: i32,
+        opacity_percent: i32,
+        cx: &mut Context<Self>,
+    ) {
+        let zoom_percent = zoom_percent.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
+        let opacity_percent = opacity_percent.clamp(MIN_OPACITY_PERCENT, MAX_OPACITY_PERCENT);
+        let requested = Layout {
+            position: target,
+            zoom: zoom_percent as f32 / 100.0,
+            opacity: opacity_percent as f32 / 100.0,
+        };
+        match placement::save_layout(requested) {
             Ok((saved, screen)) => {
-                self.position.saved = Some(saved);
+                self.position.saved = Some(saved.position);
+                self.position.zoom = saved.zoom;
+                self.position.opacity = saved.opacity;
                 self.position.screen = screen;
                 self.position.error = None;
-                self.set_position_inputs(saved, cx);
+                self.set_layout_inputs(saved.position, cx);
             }
             Err(err) => {
-                self.position.error = Some(format!("位置未保存 · {err}"));
-                self.set_position_inputs(pos, cx);
+                self.position.error = Some(format!("悬浮窗外观未保存 · {err}"));
+                cx.notify();
             }
         }
     }
 
     pub(super) fn apply_position(&mut self, cx: &mut Context<Self>) {
-        if let Some(pos) = self.position_draft(cx) {
-            self.save_position(pos, cx);
+        if let (Some(pos), Some((zoom, opacity))) =
+            (self.position_draft(cx), self.appearance_draft(cx))
+        {
+            self.save_layout_values(pos, zoom, opacity, cx);
         }
+    }
+
+    fn reset_layout(&mut self, cx: &mut Context<Self>) {
+        self.save_layout_values(Position::default(), 100, 100, cx);
     }
 
     fn drag_to(&mut self, mouse: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
@@ -289,11 +359,14 @@ impl Dashboard {
             .flex()
             .items_center()
             .flex_shrink_0()
+            .w(px(AXIS_WIDTH))
             .gap_1p5()
             .child(
                 div()
                     .text_size(px(13.))
-                    .w(px(58.))
+                    .w(px(AXIS_LABEL_WIDTH))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .text_color(rgb(0xc9d9ec))
                     .child(if axis == 0 {
                         "水平偏移"
@@ -307,22 +380,78 @@ impl Dashboard {
             .into_any_element()
     }
 
+    fn appearance_axis(&self, kind: usize, cx: &mut Context<Self>) -> AnyElement {
+        let step = move |delta: i32| {
+            move |d: &mut Dashboard, cx: &mut Context<Self>| {
+                let Some((zoom, opacity)) = d.appearance_draft(cx) else {
+                    return;
+                };
+                let (zoom, opacity) = if kind == 0 {
+                    (zoom + delta, opacity)
+                } else {
+                    (zoom, opacity + delta)
+                };
+                let pos = d
+                    .position_draft(cx)
+                    .or(d.position.saved)
+                    .unwrap_or_default();
+                d.save_layout_values(pos, zoom, opacity, cx);
+            }
+        };
+        let id = 3830 + kind * 2;
+        div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .w(px(AXIS_WIDTH))
+            .gap_1p5()
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .w(px(AXIS_LABEL_WIDTH))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_color(rgb(0xc9d9ec))
+                    .child(if kind == 0 {
+                        "悬浮窗大小"
+                    } else {
+                        "不透明度"
+                    }),
+            )
+            .child(option("−".into(), id, false, step(-5), cx))
+            .child(self.number_box(KEYS[2 + kind], "%"))
+            .child(option("+".into(), id + 1, false, step(5), cx))
+            .into_any_element()
+    }
+
     pub(super) fn position_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let screen = self.position.screen;
         let draft = self.position_draft(cx);
+        let appearance = self.appearance_draft(cx);
         let pos = screen.clamp(draft.or(self.position.saved).unwrap_or_default());
         let (status, color) = if let Some(message) = &self.position.error {
             (message.as_str(), C_RED)
         } else if draft.is_none() {
             ("请输入整数像素，水平偏移可为负数", C_RED)
+        } else if appearance.is_none() {
+            ("大小请输入60–150的整数，不透明度请输入25–100的整数", C_RED)
         } else if self.position.drag.is_some() {
             ("松开鼠标保存位置", MINT)
         } else if draft != Some(pos) {
             ("超出屏幕范围，应用后将贴近屏幕边缘", C_GOLD)
-        } else if draft != self.position.saved {
+        } else if draft != self.position.saved
+            || appearance
+                != Some((
+                    (self.position.zoom * 100.0).round() as i32,
+                    (self.position.opacity * 100.0).round() as i32,
+                ))
+        {
             ("按 Enter 或点击「应用」保存", MINT)
         } else {
-            ("拖动预览调整位置，向左偏移可输入负数", C_MUTED)
+            (
+                "拖动预览调整位置；大小60–150%，不透明度25–100%，均实时生效",
+                C_MUTED,
+            )
         };
         let heading = div()
             .flex()
@@ -333,7 +462,7 @@ impl Dashboard {
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_size(px(16.))
-                    .child("悬浮窗位置"),
+                    .child("悬浮窗位置与外观"),
             )
             .child(
                 div()
@@ -357,7 +486,7 @@ impl Dashboard {
                 "恢复默认".into(),
                 3821,
                 false,
-                |d, cx| d.save_position(Position::default(), cx),
+                |d, cx| d.reset_layout(cx),
                 cx,
             ))
             .child(option(
@@ -405,6 +534,15 @@ impl Dashboard {
                             .gap_3()
                             .child(self.position_axis(0, cx))
                             .child(self.position_axis(1, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_3()
+                            .child(self.appearance_axis(0, cx))
+                            .child(self.appearance_axis(1, cx)),
                     )
                     .child(
                         div()

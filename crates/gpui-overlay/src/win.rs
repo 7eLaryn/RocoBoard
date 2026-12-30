@@ -145,7 +145,7 @@ mod platform {
     }
     /// Use the current DPI, not the previous window width: repeated zoom and
     /// layout changes cannot compound rounding errors. Never steal input focus.
-    pub fn place(layout: crate::Layout, logical_height: f32) {
+    pub fn place(layout: crate::Layout, logical_width: f32, logical_height: f32) {
         let Some(h) = hwnd() else { return };
         unsafe {
             let mut outer: Rect = std::mem::zeroed();
@@ -157,10 +157,11 @@ mod platform {
             let outer_width = outer.right - outer.left;
             let outer_height = outer.bottom - outer.top;
             let pad = (crate::fx::BLEED * scale).round() as i32;
-            let mut geometry = board_style::placement::Geometry::scaled(
+            let mut geometry = board_style::placement::Geometry::scaled_box(
                 GetSystemMetrics(0),
                 GetSystemMetrics(1),
                 scale,
+                logical_width,
                 logical_height,
             );
             geometry.card_w += (outer_width - client.right).max(0);
@@ -381,7 +382,7 @@ mod platform {
 mod platform {
 
     pub fn show() {}
-    pub fn place(_layout: crate::Layout, _logical_height: f32) {}
+    pub fn place(_layout: crate::Layout, _logical_width: f32, _logical_height: f32) {}
     pub fn hide() {}
     pub fn remove_native_frame() -> bool {
         true

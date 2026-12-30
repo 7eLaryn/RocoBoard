@@ -12,6 +12,12 @@ const CURRENT: &str = ".runtime/overlay.ini";
 const LEGACY: &str = "3-战斗看板/overlay.ini";
 pub const CARD_WIDTH: f32 = 470.;
 pub const CARD_HEIGHT: f32 = 184.;
+/// User-facing overlay size limits (fraction of the 470px design width).
+pub const MIN_ZOOM: f32 = 0.60;
+pub const MAX_ZOOM: f32 = 1.50;
+/// Whole-window opacity limits. The UI presents these as integer percentages.
+pub const MIN_OPACITY: f32 = 0.25;
+pub const MAX_OPACITY: f32 = 1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Position {
@@ -44,10 +50,22 @@ impl Default for Geometry {
 
 impl Geometry {
     pub fn scaled(screen_w: i32, screen_h: i32, scale: f32, logical_height: f32) -> Self {
+        Self::scaled_box(screen_w, screen_h, scale, CARD_WIDTH, logical_height)
+    }
+
+    /// Same primary-screen placement for compact overlay shapes whose width is
+    /// narrower than the standard 470px card (for example a one-line summary).
+    pub fn scaled_box(
+        screen_w: i32,
+        screen_h: i32,
+        scale: f32,
+        logical_width: f32,
+        logical_height: f32,
+    ) -> Self {
         Self {
             screen_w,
             screen_h,
-            card_w: (CARD_WIDTH * scale).round() as i32,
+            card_w: (logical_width * scale).round() as i32,
             card_h: (logical_height * scale).round() as i32,
         }
     }
@@ -143,18 +161,13 @@ impl Layout {
                 offset_x: number("offset_x", defaults.offset_x.into())? as i32,
                 y: number("y", defaults.y.into())? as i32,
             },
-            zoom: number("zoom", 1.)?.clamp(0.8, 1.3) as f32,
-            opacity: number("opacity", 1.)?.clamp(0.60, 1.) as f32,
+            zoom: number("zoom", 1.)?.clamp(MIN_ZOOM as f64, MAX_ZOOM as f64) as f32,
+            opacity: number("opacity", 1.)?.clamp(MIN_OPACITY as f64, MAX_OPACITY as f64) as f32,
         })
     }
 
     pub fn load() -> Option<Self> {
         Self::parse(&read(Path::new(".")).ok()?).ok()
-    }
-
-    fn preview(self) -> (Position, Geometry) {
-        let geometry = Geometry::primary(self.zoom);
-        (geometry.clamp(self.position), geometry)
     }
 }
 
@@ -179,7 +192,16 @@ pub fn hotkey() -> Option<String> {
 }
 
 pub fn load() -> io::Result<(Position, Geometry)> {
-    Ok(Layout::parse(&read(Path::new("."))?)?.preview())
+    let (layout, geometry) = load_layout()?;
+    Ok((layout.position, geometry))
+}
+
+/// Full saved appearance (position, scale and opacity) plus the matching screen geometry.
+pub fn load_layout() -> io::Result<(Layout, Geometry)> {
+    let mut layout = Layout::parse(&read(Path::new("."))?)?;
+    let geometry = Geometry::primary(layout.zoom);
+    layout.position = geometry.clamp(layout.position);
+    Ok((layout, geometry))
 }
 
 pub fn save(position: Position) -> io::Result<(Position, Geometry)> {
@@ -187,14 +209,45 @@ pub fn save(position: Position) -> io::Result<(Position, Geometry)> {
 }
 
 fn save_at(root: &Path, requested: Position) -> io::Result<(Position, Geometry)> {
-    // Read again at commit time so a hotkey or opacity edited while the
+    // Read again at commit time so a hotkey or appearance edited while the
     // settings page was open is preserved. Never write to the legacy file.
+    let current = Layout::parse(&read(root)?)?;
+    let (saved, geometry) = save_layout_at(
+        root,
+        Layout {
+            position: requested,
+            ..current
+        },
+    )?;
+    Ok((saved.position, geometry))
+}
+
+/// Persist all user-adjustable overlay appearance fields atomically.
+pub fn save_layout(requested: Layout) -> io::Result<(Layout, Geometry)> {
+    save_layout_at(Path::new("."), requested)
+}
+
+fn save_layout_at(root: &Path, requested: Layout) -> io::Result<(Layout, Geometry)> {
+    // Validate an existing broken file before touching it, and preserve unrelated
+    // fields (hotkey, legacy keys, user annotations).
     let mut config = read(root)?;
-    let layout = Layout::parse(&config)?;
-    let geometry = Geometry::primary(layout.zoom);
-    let position = geometry.clamp(requested);
+    let _ = Layout::parse(&config)?;
+    // Store whole percentages so the file, steppers and manual entries agree.
+    let zoom_percent = (requested.zoom.clamp(MIN_ZOOM, MAX_ZOOM) * 100.0).round();
+    let opacity_percent = (requested.opacity.clamp(MIN_OPACITY, MAX_OPACITY) * 100.0).round();
+    let zoom = zoom_percent / 100.0;
+    let opacity = opacity_percent / 100.0;
+    let geometry_scale = Geometry::primary(zoom);
+    let position = geometry_scale.clamp(requested.position);
+    let saved = Layout {
+        position,
+        zoom,
+        opacity,
+    };
     config["offset_x"] = Value::from(position.offset_x);
     config["y"] = Value::from(position.y);
+    config["zoom"] = Value::from(f64::from(zoom_percent) / 100.0);
+    config["opacity"] = Value::from(f64::from(opacity_percent) / 100.0);
 
     let dir = root.join(".runtime");
     fs::create_dir_all(&dir)?;
@@ -216,7 +269,7 @@ fn save_at(root: &Path, requested: Position) -> io::Result<(Position, Geometry)>
         let _ = fs::remove_file(tmp);
         return Err(e);
     }
-    Ok((position, geometry))
+    Ok((saved, geometry_scale))
 }
 
 #[cfg(test)]
@@ -246,6 +299,23 @@ mod tests {
     }
 
     #[test]
+    fn compact_shapes_keep_the_same_center_anchor_and_clamp_to_their_own_width() {
+        let orb = Geometry::scaled_box(2000, 1000, 2., 68., 68.);
+        assert_eq!((orb.card_w, orb.card_h), (136, 136));
+        assert_eq!(orb.origin(Position::default()), (932, 100));
+        assert_eq!(
+            orb.origin(Position {
+                offset_x: i32::MAX,
+                y: 0
+            }),
+            (1864, 0)
+        );
+        let line = Geometry::scaled_box(2000, 1000, 1.25, 344., 42.);
+        assert_eq!((line.card_w, line.card_h), (430, 53));
+        assert_eq!(line.origin(Position::default()), (785, 100));
+    }
+
+    #[test]
     fn legacy_layout_preserves_units_and_ranges() {
         assert_eq!(
             Layout::parse(&json!({"x":958,"y":100,"scale":1.2})).unwrap(),
@@ -257,8 +327,54 @@ mod tests {
             (1.25, 0, -55, 0.85)
         );
         let l = Layout::parse(&json!({"zoom":9,"opacity":0})).unwrap();
-        assert_eq!((l.zoom, l.opacity), (1.3, 0.6));
+        assert_eq!((l.zoom, l.opacity), (MAX_ZOOM, MIN_OPACITY));
+        let l = Layout::parse(&json!({"zoom":0.1,"opacity":0.99})).unwrap();
+        assert_eq!((l.zoom, l.opacity), (MIN_ZOOM, 0.99));
         assert!(Layout::parse(&json!({"zoom":"bad"})).is_err());
+    }
+
+    #[test]
+    fn appearance_saves_scale_opacity_and_clamps_position_for_new_width() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("roco-layout-{}-{stamp}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let original = json!({"offset_x":100,"y":80,"hotkey":"Ctrl+Alt+F9","other":[2,"测试"]});
+        fs::create_dir(root.join(".runtime")).unwrap();
+        fs::write(root.join(CURRENT), original.to_string()).unwrap();
+        let (saved, g) = save_layout_at(
+            &root,
+            Layout {
+                position: Position {
+                    offset_x: 99999,
+                    y: -5,
+                },
+                zoom: 1.35,
+                opacity: 0.42,
+            },
+        )
+        .unwrap();
+        assert_eq!((saved.zoom, saved.opacity), (1.35, 0.42));
+        assert_eq!(
+            saved.position,
+            g.clamp(Position {
+                offset_x: 99999,
+                y: -5
+            })
+        );
+        let stored = read(&root).unwrap();
+        assert_eq!(stored["zoom"], json!(1.35));
+        assert_eq!(stored["opacity"], json!(0.42));
+        assert_eq!(stored["hotkey"], json!("Ctrl+Alt+F9"));
+        assert_eq!(stored["other"], json!([2, "测试"]));
+        let parsed = Layout::parse(&stored).unwrap();
+        assert_eq!(
+            (parsed.zoom, parsed.opacity, parsed.position),
+            (saved.zoom, saved.opacity, saved.position)
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

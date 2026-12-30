@@ -130,6 +130,15 @@ fn load_tables(cfg: &Path) -> Tables {
             }
         }
     }
+    // The toolbox web Pokédex is the display-name authority; petbase above is fallback.
+    battle_core::apply_handbook_names(cfg, &mut t.pet_names);
+    for (id, name) in &t.pet_names {
+        if let Ok(numeric) = id.parse::<i64>() {
+            if let Some(range) = t.ranges.get(&numeric).copied() {
+                t.range_by_name.insert(name.clone(), range);
+            }
+        }
+    }
     if let Ok(s) = std::fs::read_to_string(learned_path(cfg)) {
         if let Ok(v) = serde_json::from_str::<Value>(&s) {
             if let Some(o) = v.as_object() {
@@ -230,6 +239,15 @@ fn raw_of(b: &Value) -> Option<&Value> {
 }
 fn species_of(b: &Value, tables: &Tables) -> String {
     if let Some(r) = raw_of(b) {
+        // The numeric form id is authoritative. Wire names may be nicknames,
+        // localized aliases, or stale labels after game updates.
+        if let Some(n) = r
+            .get("base_conf_id")
+            .and_then(Value::as_i64)
+            .and_then(|i| tables.pet_names.get(&i.to_string()))
+        {
+            return n.clone();
+        }
         if let Some(n) = r.get("species_name").and_then(Value::as_str) {
             if !n.is_empty() {
                 return n.to_string();
@@ -239,13 +257,6 @@ fn species_of(b: &Value, tables: &Tables) -> String {
             if !n.is_empty() {
                 return n.to_string();
             }
-        }
-        if let Some(n) = r
-            .get("base_conf_id")
-            .and_then(Value::as_i64)
-            .and_then(|i| tables.pet_names.get(&i.to_string()))
-        {
-            return n.clone();
         }
         if let Some(n) = r
             .get("base_conf_id")
@@ -1871,7 +1882,7 @@ pub fn run() {
                 slim["watch_eval"] = evaluate_watch(&a.watch, &slim);
                 bs.push(slim);
             }
-            let mut body = json!({"version": a.core.version, "overlay_enabled": a.overlay_enabled, "overlay_auto_hide_secs": a.overlay_auto_hide_secs, "watch": a.watch});
+            let mut body = json!({"version": a.core.version, "overlay_enabled": a.overlay_enabled, "overlay_auto_hide_secs": a.overlay_auto_hide_secs, "overlay_minimal_mode": a.settings.overlay_minimal_mode, "watch": a.watch});
             drop(a);
             body["battles"] = Value::Array(bs);
             json_response(request, body, 200);
@@ -2219,5 +2230,27 @@ mod tests {
         let only_one = captured_medal_items(Some(&explicit), &tables);
         assert_eq!(only_one.len(), 1);
         assert_eq!(only_one[0]["name"], "完美无瑕");
+    }
+}
+
+#[cfg(test)]
+mod species_name_tests {
+    use super::*;
+
+    #[test]
+    fn numeric_form_id_is_the_display_name_authority() {
+        let mut tables = Tables::default();
+        tables.pet_names.insert("3805".into(), "乐乐鲨".into());
+        tables.pet_names.insert("5025".into(), "圣光迪莫".into());
+        // Stale raw.species_name, a player nickname, and an older wire name must not win over id.
+        let row = json!({"units":[{"raw":{"base_conf_id":3805,"species_name":"旧错误名","name":"玩家昵称"}}]});
+        assert_eq!(species_of(&row, &tables), "乐乐鲨");
+        let row = json!({"units":[{"raw":{"base_conf_id":5025,"name":"旧译名"}}]});
+        assert_eq!(species_of(&row, &tables), "圣光迪莫");
+        // Unknown/internal ids retain the payload name instead of showing a bare number.
+        let row = json!({"units":[{"raw":{"base_conf_id":9006,"name":"龙棋士"}}]});
+        assert_eq!(species_of(&row, &tables), "龙棋士");
+        let row = json!({"units":[{"raw":{"name":"测试精灵"}}]});
+        assert_eq!(species_of(&row, &tables), "测试精灵");
     }
 }

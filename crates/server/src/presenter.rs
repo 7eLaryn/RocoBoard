@@ -424,6 +424,7 @@ impl OverlayPresenter {
         json!({
             "ok": true, "version": core.version, "overlay_enabled": settings.overlay_enabled, "reduce_motion":settings.reduce_motion,
             "overlay_auto_hide_secs": settings.overlay_auto_hide_secs,
+            "overlay_minimal_mode": settings.overlay_minimal_mode,
             "mode": mode, "row": row, "rows": rows, "extra": extra, "force_show": force_show,
             "watch": watch, "capture_settings": {
                 "entry_secs": settings.capture_entry_secs, "row_secs": settings.capture_row_secs, "exit_secs": settings.capture_exit_secs,

@@ -559,6 +559,13 @@ impl Render for OverlayCard {
 }
 impl OverlayCard {
     fn contents(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // The one-line summary handles battle cards and both wild presentations.
+        // For a wild list it renders only the newest arriving capture.
+        if let Some(line_row) =
+            minimal::display_row(&self.minimal, &self.mode, &self.row, &self.rows)
+        {
+            return minimal::render_line(line_row, self.layout.opacity);
+        }
         if self.mode == "list" {
             if let Some(last) = self.last_move {
                 let now = std::time::Instant::now();

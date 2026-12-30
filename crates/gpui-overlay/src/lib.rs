@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+mod minimal;
 mod motion;
 
 const WINDOW_TITLE: &str = "Battle Board Overlay";
@@ -33,6 +34,7 @@ struct OverlayCard {
     last_move: Option<std::time::Instant>,
     reduce_motion: bool,
     mode: String,
+    minimal: String,
     rows: Vec<Value>,
     list_motion: Vec<motion::MovingRow>,
     extra: Value,
@@ -61,7 +63,7 @@ fn fetch_overlay_state(url: &str) -> Value {
     }
 }
 
-fn fetch_row(url: &str) -> (Value, String, bool, f64) {
+fn fetch_row(url: &str) -> (Value, String, bool, f64, String) {
     let agent = HTTP.get_or_init(|| {
         ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_millis(800))
@@ -101,11 +103,31 @@ fn fetch_row(url: &str) -> (Value, String, bool, f64) {
                         .and_then(Value::as_f64)
                         .unwrap_or(15.0)
                         .clamp(0.5, 300.0),
+                    v.get("overlay_minimal_mode")
+                        .or_else(|| {
+                            v.get("settings")
+                                .and_then(|s| s.get("overlay_minimal_mode"))
+                        })
+                        .and_then(Value::as_str)
+                        .unwrap_or("off")
+                        .to_string(),
                 )
             }
-            Err(e) => (Value::Null, format!("json err: {}", e), true, 15.0),
+            Err(e) => (
+                Value::Null,
+                format!("json err: {}", e),
+                true,
+                15.0,
+                "off".into(),
+            ),
         },
-        Err(e) => (Value::Null, format!("offline: {}", e), true, 15.0),
+        Err(e) => (
+            Value::Null,
+            format!("offline: {}", e),
+            true,
+            15.0,
+            "off".into(),
+        ),
     }
 }
 
@@ -122,6 +144,32 @@ fn overlay_height(list: bool, previous: bool) -> f32 {
         216.
     } else {
         placement::CARD_HEIGHT
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct OverlayShape {
+    width: f32,
+    height: f32,
+}
+
+fn overlay_shape(
+    mode: &str,
+    row: &Value,
+    rows: &[Value],
+    extra: &Value,
+    minimal_mode: &str,
+) -> OverlayShape {
+    if let Some(line_row) = minimal::display_row(minimal_mode, mode, row, rows) {
+        return OverlayShape {
+            width: minimal::line_width(line_row),
+            height: minimal::LINE_HEIGHT,
+        };
+    }
+    let list = mode == "list" && !rows.is_empty();
+    OverlayShape {
+        width: placement::CARD_WIDTH,
+        height: overlay_height(list, !extra.is_null()),
     }
 }
 fn overlay_hotkey() -> Option<String> {
@@ -270,16 +318,27 @@ impl Visibility {
         }
     }
 }
+struct OverlayStartup {
+    mode: String,
+    rows: Vec<Value>,
+    extra: Value,
+    minimal: String,
+}
+
 impl OverlayCard {
     fn new(
         row: Value,
         url: String,
         fetched: String,
-        mode: String,
-        rows: Vec<Value>,
-        extra: Value,
+        startup: OverlayStartup,
         cx: &mut Context<Self>,
     ) -> Self {
+        let OverlayStartup {
+            mode,
+            rows,
+            extra,
+            minimal,
+        } = startup;
         let dwell = Duration::from_secs(15);
         let current = popup(&row, mode == "list" && !rows.is_empty(), !extra.is_null());
         let mut visibility = Visibility {
@@ -288,9 +347,9 @@ impl OverlayCard {
             dwell,
             until: std::time::Instant::now() + dwell,
         };
+        let initial_shape = overlay_shape(&mode, &row, &rows, &extra, &minimal);
         let layout = Layout::load().unwrap_or_default();
         let mut applied = layout;
-        let extra_on_start = !extra.is_null();
         let mut clickthrough_set = false;
         let mut last_size_state = None;
         let mut next_config = std::time::Instant::now();
@@ -298,13 +357,7 @@ impl OverlayCard {
             if !clickthrough_set && win::set_click_through(true) {
                 clickthrough_set = true;
                 win::remove_native_frame();
-                win::place(
-                    applied,
-                    overlay_height(
-                        matches!(visibility.current, Some(Popup::List)),
-                        extra_on_start,
-                    ),
-                );
+                win::place(applied, initial_shape.width, initial_shape.height);
                 if visibility.visible {
                     win::show();
                 } else {
@@ -326,13 +379,14 @@ impl OverlayCard {
             let mut enabled = true;
             let mut auto_hide_secs = 15.0f64;
             let mut mode = "standard".to_string();
+            let mut minimal_mode = "off".to_string();
             let mut rows: Vec<Value> = Vec::new();
             let mut extra = Value::Null;
             let mut force_show = false;
             let mut reduce_motion = false;
             if debug_selector {
                 let req_url = url.clone();
-                let (r, f, en, secs) = cx
+                let (r, f, en, secs, minimal) = cx
                     .background_executor()
                     .spawn(async move { fetch_row(&req_url) })
                     .await;
@@ -340,6 +394,7 @@ impl OverlayCard {
                 nf = f;
                 enabled = en;
                 auto_hide_secs = secs;
+                minimal_mode = minimal;
             } else {
                 let req_url = url.clone();
                 let mut st = cx
@@ -364,6 +419,11 @@ impl OverlayCard {
                         .and_then(Value::as_str)
                         .unwrap_or("standard")
                         .to_string();
+                    minimal_mode = st
+                        .get("overlay_minimal_mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("off")
+                        .to_string();
                     nr = st["row"].take();
                     if let Value::Array(items) = st["rows"].take() {
                         rows = items;
@@ -380,10 +440,8 @@ impl OverlayCard {
                 }
             }
             let list_mode = mode == "list" && !rows.is_empty();
-            let size_state = (
-                enabled && list_mode,
-                enabled && !list_mode && !extra.is_null(),
-            );
+            let line_summary = minimal::display_row(&minimal_mode, &mode, &nr, &rows).is_some();
+            let shape = overlay_shape(&mode, &nr, &rows, &extra, &minimal_mode);
             let refresh_config = std::time::Instant::now() >= next_config;
             let previous = applied;
             if refresh_config {
@@ -393,19 +451,18 @@ impl OverlayCard {
                     applied = layout;
                 }
             }
-            let geometry_changed =
-                last_size_state != Some(size_state) || previous.zoom != applied.zoom;
+            let geometry_changed = last_size_state != Some(shape) || previous.zoom != applied.zoom;
             if clickthrough_set && (geometry_changed || previous != applied || refresh_config) {
-                win::place(applied, overlay_height(size_state.0, size_state.1));
+                win::place(applied, shape.width, shape.height);
             }
-            last_size_state = Some(size_state);
+            last_size_state = Some(shape);
             let was_visible = visibility.visible;
             visibility.update(
                 std::time::Instant::now(),
                 popup(&nr, list_mode, force_show),
                 enabled,
                 win::take_hotkey(),
-                !list_mode && extra.is_null(),
+                !list_mode && (extra.is_null() || line_summary),
                 auto_hide_secs,
             );
             if !visibility.visible && (was_visible || win::is_visible()) {
@@ -427,6 +484,7 @@ impl OverlayCard {
                     let changed = this.layout != applied
                         || this.reduce_motion != reduce_motion
                         || this.mode != mode
+                        || this.minimal != minimal_mode
                         || this.row != nr
                         || this.extra != extra
                         || this.rows != rows
@@ -455,6 +513,7 @@ impl OverlayCard {
                         motion::settle(&mut this.list_motion);
                     }
                     this.mode = mode;
+                    this.minimal = minimal_mode;
                     this.rows = rows;
                     this.row = nr;
                     this.extra = extra;
@@ -485,6 +544,7 @@ impl OverlayCard {
             last_move: (!list_motion.is_empty()).then(std::time::Instant::now),
             reduce_motion: false,
             mode,
+            minimal,
             rows,
             list_motion,
             extra,
@@ -598,6 +658,12 @@ pub fn run() {
         .and_then(Value::as_str)
         .unwrap_or("standard")
         .to_string();
+    let minimal_mode = init
+        .get("overlay_minimal_mode")
+        .and_then(Value::as_str)
+        .unwrap_or("off")
+        .to_string();
+    let initial_shape = overlay_shape(&mode, &row, &rows, &extra, &minimal_mode);
     let fetched = format!(
         "v{}",
         init.get("version").and_then(Value::as_u64).unwrap_or(0)
@@ -644,12 +710,11 @@ pub fn run() {
         })
         .detach();
         let zoom = Layout::load().unwrap_or_default().zoom;
-        let height = overlay_height(mode == "list", !extra.is_null());
         let bounds = Bounds::centered(
             None,
             size(
-                px((placement::CARD_WIDTH + 2. * fx::BLEED) * zoom),
-                px((height + 2. * fx::BLEED) * zoom),
+                px((initial_shape.width + 2. * fx::BLEED) * zoom),
+                px((initial_shape.height + 2. * fx::BLEED) * zoom),
             ),
             cx,
         );
@@ -698,9 +763,12 @@ pub fn run() {
                     row.clone(),
                     url0.clone(),
                     fetched.clone(),
-                    mode.clone(),
-                    rows.clone(),
-                    extra.clone(),
+                    OverlayStartup {
+                        mode: mode.clone(),
+                        rows: rows.clone(),
+                        extra: extra.clone(),
+                        minimal: minimal_mode.clone(),
+                    },
                     cx,
                 )
             })
@@ -717,7 +785,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{overlay_eligible, overlay_height, popup, Visibility};
+    use super::{overlay_eligible, overlay_height, overlay_shape, popup, OverlayShape, Visibility};
     #[test]
     fn percentile_endpoints_fit_the_narrow_column() {
         for (n, expected) in [
@@ -739,6 +807,69 @@ mod tests {
         assert_eq!(overlay_height(false, false), 184.);
     }
     use serde_json::{json, Value};
+
+    #[test]
+    fn line_shape_covers_battles_and_wild_captures_and_suppresses_previous_strip() {
+        use super::minimal::{line_width, LINE_HEIGHT};
+        let battle =
+            json!({"id":"battle","battle_kind":"dice","pet_state":"fighting","in_battle":true});
+        let wild = json!({"id":"wild","battle_kind":"outside","outside_capture":true,"pet_state":"caught"});
+        let extra = json!({"id":"previous-capture","capture_seq":1});
+        let rows = [wild.clone()];
+        let line_shape = |row: &Value| OverlayShape {
+            width: line_width(row),
+            height: LINE_HEIGHT,
+        };
+        assert_eq!(
+            overlay_shape("standard", &battle, &[], &Value::Null, "line"),
+            line_shape(&battle)
+        );
+        // The battle capture strip never expands the one-line summary.
+        assert_eq!(
+            overlay_shape("standard", &battle, &[], &extra, "line"),
+            line_shape(&battle)
+        );
+        // All medals stay visible: each extra medal adds exactly its measured width.
+        let many = json!({
+            "id":"battle-many-medals","battle_kind":"dice","pet_state":"caught","species":"乐乐鲨",
+            "medals":["a","b","c","d","e"],"medal_names":["A","B","C","D","E"]
+        });
+        let widened = overlay_shape("standard", &many, &[], &Value::Null, "line");
+        assert_eq!(widened.height, LINE_HEIGHT);
+        assert_eq!(widened.width, line_width(&many));
+        assert!(widened.width >= line_width(&battle) + 100.);
+        assert_eq!(
+            overlay_shape("standard", &battle, &[], &extra, "off"),
+            OverlayShape {
+                width: board_style::placement::CARD_WIDTH,
+                height: 216.
+            }
+        );
+        // Both wild captures (single card and consecutive list) use one line.
+        assert_eq!(
+            overlay_shape("standard", &wild, &[], &Value::Null, "line"),
+            line_shape(&wild)
+        );
+        assert_eq!(
+            overlay_shape("list", &Value::Null, &rows, &Value::Null, "line"),
+            line_shape(&wild)
+        );
+        // Standard card mode retains the two original wild presentations.
+        for (setting, source_mode, row, items, height) in [
+            ("off", "standard", &wild, &[][..], 184.),
+            ("off", "list", &Value::Null, &rows[..], 196.),
+            // The removed orb value cannot produce a circle or survive as a mode.
+            ("orb", "standard", &battle, &[][..], 184.),
+        ] {
+            assert_eq!(
+                overlay_shape(source_mode, row, items, &Value::Null, setting),
+                OverlayShape {
+                    width: board_style::placement::CARD_WIDTH,
+                    height
+                }
+            );
+        }
+    }
     use std::time::{Duration, Instant};
 
     #[test]
